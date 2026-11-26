@@ -1,0 +1,78 @@
+# dlnaserv
+
+A small, single-binary DLNA/UPnP media server written in Rust. Point it at a
+directory and it exposes that directory on the LAN so DLNA-capable video
+players (VLC, Infuse, TVs, consoles, etc.) can browse and stream the files.
+
+There is **no transcoding and no thumbnail generation**. Files are served as-is
+over HTTP with byte-range support, which is what most players need for seeking.
+
+## Build
+
+```sh
+cargo build --release
+# binary: target/release/dlnaserv
+```
+
+## Usage
+
+```sh
+./target/release/dlnaserv ~/Videos
+```
+
+Options:
+
+```
+Usage: dlnaserv [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>  Directory to share
+
+Options:
+  -n, --name <NAME>  Friendly name shown in DLNA clients [default: dlnaserv]
+  -p, --port <PORT>  HTTP port for descriptions and media [default: 8200]
+      --bind <BIND>  Address to bind the HTTP server to [default: 0.0.0.0]
+      --host <HOST>  Host/IP advertised to clients (defaults to the LAN address)
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+Example with a custom name and port:
+
+```sh
+./target/release/dlnaserv --name "Living Room Movies" --port 8200 ~/Videos
+```
+
+At startup it prints the URL and device UUID. Open that URL in a browser to see
+the UPnP device description and verify the server is reachable.
+
+## How discovery works
+
+- **SSDP**: listens on `239.255.255.250:1900`, answers `M-SEARCH` requests, and
+  sends periodic `ssdp:alive` announcements (plus `ssdp:byebye` on Ctrl+C).
+- **Device description**: `GET /rootDesc.xml`
+- **ContentDirectory**: browse actions over SOAP at `/ContentDirectory/control`
+- **ConnectionManager**: protocol info at `/ConnectionManager/control`
+- **Media**: `GET /media/<relative-path>` with `Range` request support
+
+The shared directory is browsed live, so files added while the server is running
+show up on the next browse. The device UUID is derived from the friendly name and
+directory path, so it stays stable across restarts.
+
+## Client notes
+
+- Most clients find the server automatically once it is on the same LAN.
+- If a player can't see it, check the macOS/Windows firewall and allow incoming
+  connections for the binary. Ensure UDP port 1900 and the chosen TCP port are
+  reachable.
+- For multi-homed machines, use `--host` to advertise the address of the
+  interface you want clients to use.
+- External subtitles are not attached to media items; only the video/audio/image
+  files themselves are advertised.
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets
+```
