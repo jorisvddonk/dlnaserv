@@ -28,12 +28,77 @@ pub fn make_uuid(seed: &str) -> String {
 }
 
 /// Best-effort detection of the LAN address used for the default route.
+///
+/// Connecting a UDP socket to a public address and reading back the local
+/// address is the classic trick, but it returns the wrong interface when a VPN
+/// installs split-default routes (e.g. NordVPN's `nordlynx`, which then gets
+/// advertised to DLNA clients as the device URL and breaks discovery). So on
+/// Linux we first ask the kernel which interface owns the *real* default route
+/// (`/proc/net/route`), and prefer that interface's IPv4 address.
 pub fn local_ip() -> Option<IpAddr> {
+    #[cfg(target_os = "linux")]
+    if let Some(ip) = default_route_ip() {
+        return Some(ip);
+    }
+
     let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
     // Connecting a UDP socket does not send anything; it just asks the OS
     // which local address would be used to reach the internet.
     sock.connect("8.8.8.8:80").ok()?;
     Some(sock.local_addr().ok()?.ip())
+}
+
+/// IPv4 address of the interface carrying the default route (Linux only).
+#[cfg(target_os = "linux")]
+fn default_route_ip() -> Option<IpAddr> {
+    let table = std::fs::read_to_string("/proc/net/route").ok()?;
+    for line in table.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // Destination 00000000 == default, then the interface name.
+        if cols.len() > 2 && cols[1] == "00000000" {
+            if let Some(ip) = iface_ipv4(cols[0]) {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+/// First IPv4 address assigned to `iface`, via getifaddrs(3).
+#[cfg(target_os = "linux")]
+fn iface_ipv4(iface: &str) -> Option<IpAddr> {
+    use std::ffi::CStr;
+    use std::net::Ipv4Addr;
+
+    unsafe {
+        let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut addrs) != 0 {
+            return None;
+        }
+        let mut found = None;
+        let mut cur = addrs;
+        while !cur.is_null() {
+            let a = &*cur;
+            if !a.ifa_addr.is_null() && !a.ifa_name.is_null() {
+                let family = (*a.ifa_addr).sa_family as i32;
+                if family == libc::AF_INET {
+                    let name = CStr::from_ptr(a.ifa_name).to_string_lossy();
+                    if name == iface {
+                        let sin = &*(a.ifa_addr as *const libc::sockaddr_in);
+                        let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                        // skip link-local 169.254/16
+                        if !ip.is_link_local() {
+                            found = Some(IpAddr::V4(ip));
+                            break;
+                        }
+                    }
+                }
+            }
+            cur = a.ifa_next;
+        }
+        libc::freeifaddrs(addrs);
+        found
+    }
 }
 
 pub fn server_string() -> String {
