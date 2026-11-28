@@ -80,19 +80,22 @@ pub fn media_mime(path: &Path) -> &'static str {
         "3gp" => "video/3gpp",
         "ogv" => "video/ogg",
         "mp3" => "audio/mpeg",
-        "flac" => "audio/flac",
         "m4a" => "audio/mp4",
         "aac" => "audio/aac",
         "ogg" | "oga" | "opus" => "audio/ogg",
         "wav" => "audio/wav",
         "wma" => "audio/x-ms-wma",
+        "flac" => "audio/flac",
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
-        "srt" | "sub" | "vtt" | "ass" | "ssa" => "text/plain",
+        "srt" => "text/srt",
+        "vtt" => "text/vtt",
+        "sub" => "application/x-subrip",
+        "ass" | "ssa" => "text/x-ssa",
         _ => "application/octet-stream",
     }
 }
@@ -121,6 +124,54 @@ pub fn protocol_info(mime: &str) -> String {
     format!("http-get:*:{mime}:{CONTENT_FEATURES}")
 }
 
+/// Subtitle sidecar extensions we advertise over DLNA.
+pub fn subtitle_mime(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    match ext.as_str() {
+        "srt" => Some("text/srt"),
+        "vtt" => Some("text/vtt"),
+        "sub" => Some("application/x-subrip"),
+        _ => None,
+    }
+}
+
+// language tags that may sit between a video's name and its extension
+const LANG_TOKENS: &[&str] = &[
+    "en", "eng", "english", "en-us", "eng-us", "en-gb", "eng-gb", "sdh", "hi", "forced",
+];
+
+/// Grouping key for a subtitle file: filename minus subtitle extension and minus
+/// a trailing language tag. "Show.S01E01.en.srt" -> "show.s01e01".
+pub fn subtitle_key(name: &str) -> Option<String> {
+    subtitle_mime(name)?;
+    let stem = name.rsplit_once('.')?.0;
+    let mut key = stem.to_string();
+    if let Some((base, tok)) = stem.rsplit_once('.') {
+        if LANG_TOKENS.contains(&tok.to_ascii_lowercase().as_str()) {
+            key = base.to_string();
+        }
+    }
+    Some(key.to_ascii_lowercase())
+}
+
+/// Grouping key for a media file: filename without its extension.
+pub fn media_key(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(name)
+        .to_ascii_lowercase()
+}
+
+/// `<res>` element for an external subtitle, as Kodi expects to find it.
+pub fn subtitle_res(base_url: &str, rel: &str, size: u64, mime: &str) -> String {
+    format!(
+        "<res protocolInfo=\"http-get:*:{}:*\" size=\"{}\">{}</res>",
+        mime,
+        size,
+        xml_escape(&media_url(base_url, rel))
+    )
+}
+
 pub fn media_url(base_url: &str, rel: &str) -> String {
     let encoded = rel
         .split('/')
@@ -146,12 +197,13 @@ pub fn item_xml(
     url: &str,
     size: u64,
     mime: &str,
+    extra_res: &str,
 ) -> String {
     format!(
         "<item id=\"{}\" parentID=\"{}\" restricted=\"1\">\
          <dc:title>{}</dc:title>\
          <upnp:class>{}</upnp:class>\
-         <res protocolInfo=\"{}\" size=\"{}\">{}</res>\
+         <res protocolInfo=\"{}\" size=\"{}\">{}</res>{}\
          </item>",
         xml_escape(id),
         xml_escape(parent_id),
@@ -159,7 +211,8 @@ pub fn item_xml(
         upnp_class(mime),
         xml_escape(&protocol_info(mime)),
         size,
-        xml_escape(url)
+        xml_escape(url),
+        extra_res
     )
 }
 
@@ -222,5 +275,38 @@ mod tests {
             url,
             "http://192.168.1.2:8200/media/Movies/My%20Film%20%26%20Fun.mp4"
         );
+    }
+
+    #[test]
+    fn subtitle_sidecars_match_their_video() {
+        // plain and language-tagged sidecars resolve to the video's key
+        assert_eq!(media_key("Show.S01E01.1080p.mkv"), "show.s01e01.1080p");
+        assert_eq!(
+            subtitle_key("Show.S01E01.1080p.srt").as_deref(),
+            Some("show.s01e01.1080p")
+        );
+        assert_eq!(
+            subtitle_key("Show.S01E01.1080p.en.srt").as_deref(),
+            Some("show.s01e01.1080p")
+        );
+        assert_eq!(
+            subtitle_key("Show.S01E01.1080p.eng.vtt").as_deref(),
+            Some("show.s01e01.1080p")
+        );
+        // a real extension is not a language tag
+        assert_eq!(
+            subtitle_key("Amelie.2001.FRENCH.srt").as_deref(),
+            Some("amelie.2001.french")
+        );
+        assert_eq!(subtitle_mime("x.srt"), Some("text/srt"));
+        assert_eq!(subtitle_mime("x.mkv"), None);
+    }
+
+    #[test]
+    fn subtitle_res_is_advertised() {
+        let res = subtitle_res("http://h:8200", "Movies/a b.en.srt", 42, "text/srt");
+        assert!(res.contains("protocolInfo=\"http-get:*:text/srt:*\""));
+        assert!(res.contains("size=\"42\""));
+        assert!(res.contains("/media/Movies/a%20b.en.srt"));
     }
 }

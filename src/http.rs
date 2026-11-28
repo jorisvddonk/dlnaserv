@@ -14,8 +14,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 use crate::didl::{
-    container_xml, didl_wrap, id_for_rel, item_xml, media_mime, media_url, rel_from_id,
-    transfer_mode, CONTENT_FEATURES,
+    container_xml, didl_wrap, id_for_rel, item_xml, media_key, media_mime, media_url, rel_from_id,
+    subtitle_key, subtitle_mime, subtitle_res, transfer_mode, CONTENT_FEATURES,
 };
 use crate::util::{extract_tag_text, make_uuid, server_string, xml_escape};
 use crate::{Config, Shared};
@@ -416,6 +416,43 @@ fn parent_id_for_rel(rel: &str) -> String {
     }
 }
 
+/// `<res>` entries for the subtitle files that sit next to one media file.
+async fn subs_for_file(state: &Shared, rel: &str, file_name: &str) -> String {
+    let parent_rel = match rel.rsplit_once('/') {
+        Some((parent, _)) => parent.to_string(),
+        None => String::new(),
+    };
+    let Ok(parent_abs) = resolve_path(&state.root, &parent_rel).await else {
+        return String::new();
+    };
+    let key = media_key(file_name);
+    let mut out = String::new();
+    let Ok(mut reader) = tokio::fs::read_dir(&parent_abs).await else {
+        return out;
+    };
+    while let Ok(Some(entry)) = reader.next_entry().await {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(mime) = subtitle_mime(&name) else {
+            continue;
+        };
+        if subtitle_key(&name).as_deref() != Some(key.as_str()) {
+            continue;
+        }
+        let Ok(md) = tokio::fs::metadata(entry.path()).await else {
+            continue;
+        };
+        let child_rel = if parent_rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{parent_rel}/{name}")
+        };
+        out.push_str(&subtitle_res(&state.base_url(), &child_rel, md.len(), mime));
+    }
+    out
+}
+
 async fn browse(
     state: &Shared,
     object_id: &str,
@@ -448,6 +485,7 @@ async fn browse(
             container_xml(&id, &parent, &title)
         } else {
             let url = media_url(&state.base_url(), &rel);
+            let subs = subs_for_file(state, &rel, &title).await;
             item_xml(
                 &id,
                 &parent,
@@ -455,6 +493,7 @@ async fn browse(
                 &url,
                 metadata.len(),
                 media_mime(Path::new(&rel)),
+                &subs,
             )
         };
         return Ok(BrowseResult {
@@ -503,6 +542,25 @@ async fn browse(
             .then_with(|| a.0.cmp(&b.0))
     });
 
+    // Collect sidecar subtitles and hide them from the listing: they are
+    // attached to their video as extra <res> entries instead.
+    let mut sub_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (name, is_dir, size, child_rel) in &entries {
+        if *is_dir {
+            continue;
+        }
+        let (Some(mime), Some(key)) = (subtitle_mime(name), subtitle_key(name)) else {
+            continue;
+        };
+        sub_map.entry(key).or_default().push_str(&subtitle_res(
+            &state.base_url(),
+            child_rel,
+            *size,
+            mime,
+        ));
+    }
+    entries.retain(|(name, is_dir, _, _)| *is_dir || subtitle_mime(name).is_none());
+
     let total = entries.len();
     let start = start.min(total);
     let end = if count == 0 {
@@ -519,6 +577,10 @@ async fn browse(
             items.push_str(&container_xml(&id, &parent, name));
         } else {
             let url = media_url(&state.base_url(), child_rel);
+            let subs = sub_map
+                .get(&media_key(name))
+                .map(String::as_str)
+                .unwrap_or("");
             items.push_str(&item_xml(
                 &id,
                 &parent,
@@ -526,6 +588,7 @@ async fn browse(
                 &url,
                 *size,
                 media_mime(Path::new(child_rel)),
+                subs,
             ));
         }
     }
