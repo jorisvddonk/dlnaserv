@@ -541,6 +541,11 @@ async fn browse(
     // (or the whole folder) is not playable yet.
     let mut ready: Vec<(String, bool, u64, String)> = Vec::with_capacity(entries.len());
     for entry in entries {
+        // never list aria2's own bookkeeping or stray .torrent files
+        let lower = entry.0.to_ascii_lowercase();
+        if lower.ends_with(".aria2") || lower.ends_with(".torrent") {
+            continue;
+        }
         let control = abs.join(format!("{}.aria2", entry.0));
         if tokio::fs::metadata(&control).await.is_ok() {
             continue;
