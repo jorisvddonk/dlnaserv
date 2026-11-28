@@ -536,18 +536,13 @@ async fn browse(
         entries.push((name.to_string(), md.is_dir(), md.len(), child_rel));
     }
 
-    // Hide in-progress torrents: aria2 keeps a <name>.aria2 control file next
-    // to the data until the download completes, so its presence means the file
-    // (or the whole folder) is not playable yet.
+    // Never list aria2's own bookkeeping or stray .torrent files. In-progress
+    // downloads ARE listed on purpose (the operator wants to see them even
+    // though the not-yet-downloaded bytes are not playable).
     let mut ready: Vec<(String, bool, u64, String)> = Vec::with_capacity(entries.len());
     for entry in entries {
-        // never list aria2's own bookkeeping or stray .torrent files
         let lower = entry.0.to_ascii_lowercase();
         if lower.ends_with(".aria2") || lower.ends_with(".torrent") {
-            continue;
-        }
-        let control = abs.join(format!("{}.aria2", entry.0));
-        if tokio::fs::metadata(&control).await.is_ok() {
             continue;
         }
         ready.push(entry);
