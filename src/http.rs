@@ -15,7 +15,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::didl::{
     container_xml, didl_wrap, id_for_rel, item_xml, media_key, media_mime, media_url, rel_from_id,
-    subtitle_key, subtitle_mime, subtitle_res, transfer_mode, CONTENT_FEATURES,
+    subtitle_key, subtitle_mime, transfer_mode, Subtitle, CONTENT_FEATURES,
 };
 use crate::util::{extract_tag_text, make_uuid, server_string, xml_escape};
 use crate::{Config, Shared};
@@ -416,17 +416,17 @@ fn parent_id_for_rel(rel: &str) -> String {
     }
 }
 
-/// `<res>` entries for the subtitle files that sit next to one media file.
-async fn subs_for_file(state: &Shared, rel: &str, file_name: &str) -> String {
+/// Sidecar subtitles that sit next to one media file.
+async fn subs_for_file(state: &Shared, rel: &str, file_name: &str) -> Vec<Subtitle> {
     let parent_rel = match rel.rsplit_once('/') {
         Some((parent, _)) => parent.to_string(),
         None => String::new(),
     };
     let Ok(parent_abs) = resolve_path(&state.root, &parent_rel).await else {
-        return String::new();
+        return Vec::new();
     };
     let key = media_key(file_name);
-    let mut out = String::new();
+    let mut out = Vec::new();
     let Ok(mut reader) = tokio::fs::read_dir(&parent_abs).await else {
         return out;
     };
@@ -448,9 +448,30 @@ async fn subs_for_file(state: &Shared, rel: &str, file_name: &str) -> String {
         } else {
             format!("{parent_rel}/{name}")
         };
-        out.push_str(&subtitle_res(&state.base_url(), &child_rel, md.len(), mime));
+        out.push(Subtitle {
+            url: media_url(&state.base_url(), &child_rel),
+            size: md.len(),
+            mime,
+        });
     }
+    // SRT first: it is the most widely understood format, and Panasonic only
+    // honours the single subtitle advertised on the video resource.
+    out.sort_by(|a, b| {
+        subtitle_rank(a.mime)
+            .cmp(&subtitle_rank(b.mime))
+            .then_with(|| a.url.cmp(&b.url))
+    });
     out
+}
+
+/// Preference order when several sidecar formats match one video.
+fn subtitle_rank(mime: &str) -> u8 {
+    match mime {
+        "text/srt" => 0,
+        "application/x-subrip" => 1,
+        "text/vtt" => 2,
+        _ => 3,
+    }
 }
 
 async fn browse(
@@ -556,8 +577,9 @@ async fn browse(
     });
 
     // Collect sidecar subtitles and hide them from the listing: they are
-    // attached to their video as extra <res> entries instead.
-    let mut sub_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // attached to their video as extra resources/caption hints instead.
+    let mut sub_map: std::collections::HashMap<String, Vec<Subtitle>> =
+        std::collections::HashMap::new();
     for (name, is_dir, size, child_rel) in &entries {
         if *is_dir {
             continue;
@@ -565,12 +587,18 @@ async fn browse(
         let (Some(mime), Some(key)) = (subtitle_mime(name), subtitle_key(name)) else {
             continue;
         };
-        sub_map.entry(key).or_default().push_str(&subtitle_res(
-            &state.base_url(),
-            child_rel,
-            *size,
+        sub_map.entry(key).or_default().push(Subtitle {
+            url: media_url(&state.base_url(), child_rel),
+            size: *size,
             mime,
-        ));
+        });
+    }
+    for subs in sub_map.values_mut() {
+        subs.sort_by(|a, b| {
+            subtitle_rank(a.mime)
+                .cmp(&subtitle_rank(b.mime))
+                .then_with(|| a.url.cmp(&b.url))
+        });
     }
     entries.retain(|(name, is_dir, _, _)| *is_dir || subtitle_mime(name).is_none());
 
@@ -592,8 +620,8 @@ async fn browse(
             let url = media_url(&state.base_url(), child_rel);
             let subs = sub_map
                 .get(&media_key(name))
-                .map(String::as_str)
-                .unwrap_or("");
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             items.push_str(&item_xml(
                 &id,
                 &parent,
@@ -769,11 +797,30 @@ async fn media(State(state): State<Shared>, req: Request) -> Response {
     let size = metadata.len();
     let mime = content_type_for(&rel);
 
-    let builder = Response::builder()
+    // Samsung devices do not follow the DIDL caption hint directly: they issue a
+    // HEAD (or GET) for the video and read the subtitle URL out of the response
+    // headers. Emit it for the first sidecar subtitle, if any.
+    let caption_url = if mime.starts_with("video/") {
+        let file_name = rel.rsplit('/').next().unwrap_or(rel.as_str());
+        subs_for_file(&state, &rel, file_name)
+            .await
+            .into_iter()
+            .next()
+            .map(|s| s.url)
+    } else {
+        None
+    };
+
+    let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header("transfermode.dlna.org", transfer_mode(mime))
         .header("contentfeatures.dlna.org", CONTENT_FEATURES);
+    if let Some(url) = caption_url.as_deref() {
+        builder = builder
+            .header("CaptionInfo.sec", url)
+            .header("getCaptionInfo.sec", url);
+    }
 
     if req.method() == Method::HEAD {
         let res = builder

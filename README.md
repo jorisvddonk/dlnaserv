@@ -67,8 +67,18 @@ directory path, so it stays stable across restarts.
   reachable.
 - For multi-homed machines, use `--host` to advertise the address of the
   interface you want clients to use.
-- External subtitles are not attached to media items; only the video/audio/image
-  files themselves are advertised.
+- **External subtitles**: a sidecar `.srt`/`.vtt`/`.sub` whose name matches a
+  video (same stem, optionally with a language/flag token such as `.en`, `.eng`,
+  `.sdh`, `.forced`) is attached to that video item and hidden from the file
+  listing. Because DLNA has no standard subtitle mechanism, the server emits
+  several de-facto dialects at once and lets the client pick:
+  - an extra `<res protocolInfo="http-get:*:text/srt:*">` (Kodi, 8player, …)
+  - Samsung `sec:CaptionInfoEx` / `sec:CaptionInfo` hints
+  - Panasonic `pv:subtitleFileUri` / `pv:subtitleFileType` attributes on the video `<res>`
+  - the `CaptionInfo.sec` / `getCaptionInfo.sec` response headers on video requests (Samsung HEAD lookup)
+
+  Support is still entirely client-dependent: a player that implements none of
+  these will not show the subtitles.
 
 ## Development
 

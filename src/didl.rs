@@ -162,14 +162,30 @@ pub fn media_key(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// `<res>` element for an external subtitle, as Kodi expects to find it.
-pub fn subtitle_res(base_url: &str, rel: &str, size: u64, mime: &str) -> String {
-    format!(
-        "<res protocolInfo=\"http-get:*:{}:*\" size=\"{}\">{}</res>",
-        mime,
-        size,
-        xml_escape(&media_url(base_url, rel))
-    )
+/// A sidecar subtitle advertised alongside a video item.
+#[derive(Clone, Debug)]
+pub struct Subtitle {
+    pub url: String,
+    pub size: u64,
+    pub mime: &'static str,
+}
+
+/// Uppercase type token used by Panasonic's `pv:subtitleFileType` attribute.
+fn subtitle_file_type(mime: &str) -> &'static str {
+    match mime {
+        "text/vtt" => "VTT",
+        "application/x-subrip" => "SUB",
+        _ => "SRT",
+    }
+}
+
+/// Lowercase type token used by Samsung's `sec:type` attribute.
+fn subtitle_sec_type(mime: &str) -> &'static str {
+    match mime {
+        "text/vtt" => "vtt",
+        "application/x-subrip" => "sub",
+        _ => "srt",
+    }
 }
 
 pub fn media_url(base_url: &str, rel: &str) -> String {
@@ -181,12 +197,18 @@ pub fn media_url(base_url: &str, rel: &str) -> String {
     format!("{base_url}/media/{encoded}")
 }
 
+/// Samsung's external-subtitle extension namespace.
+pub const SEC_NS: &str = "http://www.sec.co.kr/dlna";
+/// Panasonic's external-subtitle extension namespace.
+pub const PV_NS: &str = "http://www.pv.com/pvns/";
+
 pub fn didl_wrap(items: &str) -> String {
     format!(
         "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" \
          xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
          xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" \
-         xmlns:dlna=\"urn:schemas-dlna-org:metadata-1-0/\">{items}</DIDL-Lite>"
+         xmlns:dlna=\"urn:schemas-dlna-org:metadata-1-0/\" \
+         xmlns:sec=\"{SEC_NS}\" xmlns:pv=\"{PV_NS}\">{items}</DIDL-Lite>"
     )
 }
 
@@ -197,13 +219,44 @@ pub fn item_xml(
     url: &str,
     size: u64,
     mime: &str,
-    extra_res: &str,
+    subtitles: &[Subtitle],
 ) -> String {
+    // Panasonic: the first subtitle is advertised as attributes on the video
+    // resource itself.
+    let pv_attrs = subtitles.first().map_or_else(String::new, |s| {
+        format!(
+            " pv:subtitleFileUri=\"{}\" pv:subtitleFileType=\"{}\"",
+            xml_escape(&s.url),
+            subtitle_file_type(s.mime)
+        )
+    });
+
+    // Extra <res> entries plus Samsung's <sec:CaptionInfo*> hints. Clients pick
+    // whichever dialect they understand; the rest are ignored.
+    let mut extra = String::new();
+    for s in subtitles {
+        extra.push_str(&format!(
+            "<res protocolInfo=\"http-get:*:{}:*\" size=\"{}\">{}</res>",
+            s.mime,
+            s.size,
+            xml_escape(&s.url)
+        ));
+    }
+    for s in subtitles {
+        let ty = subtitle_sec_type(s.mime);
+        extra.push_str(&format!(
+            "<sec:CaptionInfoEx sec:type=\"{ty}\">{}</sec:CaptionInfoEx>\
+             <sec:CaptionInfo sec:type=\"{ty}\">{}</sec:CaptionInfo>",
+            xml_escape(&s.url),
+            xml_escape(&s.url)
+        ));
+    }
+
     format!(
         "<item id=\"{}\" parentID=\"{}\" restricted=\"1\">\
          <dc:title>{}</dc:title>\
          <upnp:class>{}</upnp:class>\
-         <res protocolInfo=\"{}\" size=\"{}\">{}</res>{}\
+         <res protocolInfo=\"{}\" size=\"{}\"{pv_attrs}>{}</res>{extra}\
          </item>",
         xml_escape(id),
         xml_escape(parent_id),
@@ -212,7 +265,6 @@ pub fn item_xml(
         xml_escape(&protocol_info(mime)),
         size,
         xml_escape(url),
-        extra_res
     )
 }
 
@@ -303,10 +355,57 @@ mod tests {
     }
 
     #[test]
-    fn subtitle_res_is_advertised() {
-        let res = subtitle_res("http://h:8200", "Movies/a b.en.srt", 42, "text/srt");
-        assert!(res.contains("protocolInfo=\"http-get:*:text/srt:*\""));
-        assert!(res.contains("size=\"42\""));
-        assert!(res.contains("/media/Movies/a%20b.en.srt"));
+    fn subtitles_are_advertised_in_all_dialects() {
+        let subs = vec![Subtitle {
+            url: media_url("http://h:8200", "Movies/a b.en.srt"),
+            size: 42,
+            mime: "text/srt",
+        }];
+        let xml = item_xml(
+            "f1",
+            "0",
+            "a b.mkv",
+            &media_url("http://h:8200", "Movies/a b.mkv"),
+            999,
+            "video/x-matroska",
+            &subs,
+        );
+        let srt = "http://h:8200/media/Movies/a%20b.en.srt";
+        // generic additional resource
+        assert!(xml.contains("protocolInfo=\"http-get:*:text/srt:*\""));
+        assert!(xml.contains("size=\"42\""));
+        // Panasonic attributes on the video resource
+        assert!(xml.contains(&format!("pv:subtitleFileUri=\"{srt}\"")));
+        assert!(xml.contains("pv:subtitleFileType=\"SRT\""));
+        // Samsung caption hints
+        assert!(xml.contains(&format!(
+            "<sec:CaptionInfoEx sec:type=\"srt\">{srt}</sec:CaptionInfoEx>"
+        )));
+        assert!(xml.contains(&format!(
+            "<sec:CaptionInfo sec:type=\"srt\">{srt}</sec:CaptionInfo>"
+        )));
+    }
+
+    #[test]
+    fn no_subtitles_means_no_caption_markup() {
+        let xml = item_xml(
+            "f1",
+            "0",
+            "a.mkv",
+            "http://h:8200/media/a.mkv",
+            1,
+            "video/x-matroska",
+            &[],
+        );
+        assert!(!xml.contains("pv:"));
+        assert!(!xml.contains("sec:"));
+        assert!(!xml.contains("text/srt"));
+    }
+
+    #[test]
+    fn didl_root_declares_subtitle_namespaces() {
+        let doc = didl_wrap("<item/>");
+        assert!(doc.contains(&format!("xmlns:sec=\"{SEC_NS}\"")));
+        assert!(doc.contains(&format!("xmlns:pv=\"{PV_NS}\"")));
     }
 }
