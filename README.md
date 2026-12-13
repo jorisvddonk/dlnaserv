@@ -14,6 +14,18 @@ cargo build --release
 # binary: target/release/dlnaserv
 ```
 
+## Prebuilt binaries
+
+Each release on the [releases page](https://github.com/jorisvddonk/dlnaserv/releases)
+ships self-contained binaries named after their Rust target triple:
+
+- `dlnaserv-<version>-aarch64-apple-darwin` — macOS on Apple Silicon
+- `dlnaserv-<version>-x86_64-unknown-linux-musl` — Linux x86-64, statically linked
+- `dlnaserv-<version>-x86_64-pc-windows-gnu.exe` — Windows x86-64
+
+On macOS and Linux, `chmod +x` the downloaded file before running it. The Linux
+build is fully static and the Windows build needs no extra runtime DLLs.
+
 ## Usage
 
 ```sh
