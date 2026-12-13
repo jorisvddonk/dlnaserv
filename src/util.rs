@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT-0
+
 use std::net::{IpAddr, UdpSocket};
 
 /// FNV-1a is small, stable across Rust versions, and good enough for deriving

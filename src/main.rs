@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT-0
+
 mod didl;
 mod http;
 mod ssdp;

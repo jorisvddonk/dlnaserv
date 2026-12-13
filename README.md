@@ -86,3 +86,7 @@ directory path, so it stays stable across restarts.
 cargo test
 cargo clippy --all-targets
 ```
+
+## License
+
+MIT-0 (MIT No Attribution). See [LICENSE](LICENSE).

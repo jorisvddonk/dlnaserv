@@ -1,9 +1,11 @@
+# SPDX-License-Identifier: MIT-0
+
 [package]
 name = "dlnaserv"
 version = "0.1.0"
 edition = "2021"
 description = "A small DLNA/UPnP media server that serves a directory to local video players"
-license = "MIT"
+license = "MIT-0"
 
 [dependencies]
 axum = "0.8"

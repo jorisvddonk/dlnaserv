@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT-0
+
 use std::path::Path;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};

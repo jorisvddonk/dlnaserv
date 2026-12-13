@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT-0
+
 use std::io::SeekFrom;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT-0
+
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket};
 use std::sync::Arc;
