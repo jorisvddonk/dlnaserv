@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::Parser;
+use clap::{ArgAction, Parser};
 
 pub struct Config {
     /// Canonical path of the directory being served.
@@ -22,6 +22,8 @@ pub struct Config {
     pub bind: IpAddr,
     /// IPv4 address of the interface SSDP should use for multicast.
     pub iface: Option<Ipv4Addr>,
+    /// Append a "(+N subs)" hint to titles that have sidecar subtitles.
+    pub subs_count: bool,
 }
 
 impl Config {
@@ -62,6 +64,16 @@ struct Args {
     /// Host/IP advertised to clients (defaults to the LAN address)
     #[arg(long)]
     host: Option<String>,
+
+    /// Append "(+N subs)" to titles that have sidecar subtitles
+    #[arg(
+        long,
+        default_value_t = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        action = ArgAction::Set
+    )]
+    subs_count: bool,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -95,6 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         host,
         bind: args.bind,
         iface,
+        subs_count: args.subs_count,
     });
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

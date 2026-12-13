@@ -29,12 +29,13 @@ Arguments:
   <DIR>  Directory to share
 
 Options:
-  -n, --name <NAME>  Friendly name shown in DLNA clients [default: dlnaserv]
-  -p, --port <PORT>  HTTP port for descriptions and media [default: 8200]
-      --bind <BIND>  Address to bind the HTTP server to [default: 0.0.0.0]
-      --host <HOST>  Host/IP advertised to clients (defaults to the LAN address)
-  -h, --help         Print help
-  -V, --version      Print version
+  -n, --name <NAME>                Friendly name shown in DLNA clients [default: dlnaserv]
+  -p, --port <PORT>                HTTP port for descriptions and media [default: 8200]
+      --bind <BIND>                Address to bind the HTTP server to [default: 0.0.0.0]
+      --host <HOST>                Host/IP advertised to clients (defaults to the LAN address)
+      --subs-count [<SUBS_COUNT>]  Append "(+N subs)" to titles that have sidecar subtitles [default: true]
+  -h, --help                       Print help
+  -V, --version                    Print version
 ```
 
 Example with a custom name and port:
@@ -68,10 +69,14 @@ directory path, so it stays stable across restarts.
 - For multi-homed machines, use `--host` to advertise the address of the
   interface you want clients to use.
 - **External subtitles**: a sidecar `.srt`/`.vtt`/`.sub` whose name matches a
-  video (same stem, optionally with a language/flag token such as `.en`, `.eng`,
-  `.sdh`, `.forced`) is attached to that video item and hidden from the file
-  listing. Because DLNA has no standard subtitle mechanism, the server emits
-  several de-facto dialects at once and lets the client pick:
+  video (same stem, optionally followed by language/flag tags such as `.en`,
+  `.eng`, `.fr`, `.sdh`, `.forced` — including several, e.g. `.en.forced`) is
+  attached to that video item and hidden from the file listing. Attached items
+  show a `(+N subs)` suffix in their title by default; disable it with
+  `--subs-count=false`. A subtitle file that does not match any video is left
+  visible as a plain item rather than disappearing. Because DLNA has no standard
+  subtitle mechanism, the server emits several de-facto dialects at once and lets
+  the client pick:
   - an extra `<res protocolInfo="http-get:*:text/srt:*">` (Kodi, 8player, …)
   - Samsung `sec:CaptionInfoEx` / `sec:CaptionInfo` hints
   - Panasonic `pv:subtitleFileUri` / `pv:subtitleFileType` attributes on the video `<res>`

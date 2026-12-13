@@ -137,23 +137,33 @@ pub fn subtitle_mime(name: &str) -> Option<&'static str> {
     }
 }
 
-// language tags that may sit between a video's name and its extension
-const LANG_TOKENS: &[&str] = &[
-    "en", "eng", "english", "en-us", "eng-us", "en-gb", "eng-gb", "sdh", "hi", "forced",
-];
-
-/// Grouping key for a subtitle file: filename minus subtitle extension and minus
-/// a trailing language tag. "Show.S01E01.en.srt" -> "show.s01e01".
-pub fn subtitle_key(name: &str) -> Option<String> {
-    subtitle_mime(name)?;
-    let stem = name.rsplit_once('.')?.0;
-    let mut key = stem.to_string();
-    if let Some((base, tok)) = stem.rsplit_once('.') {
-        if LANG_TOKENS.contains(&tok.to_ascii_lowercase().as_str()) {
-            key = base.to_string();
-        }
+/// True when the sidecar subtitle `sub_name` belongs to `media_name`: either the
+/// exact same stem, or the media stem followed by one or more language / flag /
+/// quality tags. So `Movie.en.srt`, `Movie.en.forced.srt` and `Show.1080p.srt`
+/// all match their video, and `Show.S01E02.srt` does not.
+pub fn subtitle_matches(sub_name: &str, media_name: &str) -> bool {
+    if subtitle_mime(sub_name).is_none() {
+        return false;
     }
-    Some(key.to_ascii_lowercase())
+    let Some((sub_stem, _)) = sub_name.rsplit_once('.') else {
+        return false;
+    };
+    let sub = sub_stem.to_ascii_lowercase();
+    let media = media_key(media_name);
+    if sub == media {
+        return true;
+    }
+    let Some(rest) = sub.strip_prefix(&format!("{media}.")) else {
+        return false;
+    };
+    !rest.is_empty() && rest.split('.').all(is_tag_token)
+}
+
+/// A plausible language/flag/quality tag appended to a media stem.
+fn is_tag_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 8
+        && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// Grouping key for a media file: filename without its extension.
@@ -333,25 +343,20 @@ mod tests {
 
     #[test]
     fn subtitle_sidecars_match_their_video() {
-        // plain and language-tagged sidecars resolve to the video's key
+        let video = "Show.S01E01.1080p.mkv";
         assert_eq!(media_key("Show.S01E01.1080p.mkv"), "show.s01e01.1080p");
-        assert_eq!(
-            subtitle_key("Show.S01E01.1080p.srt").as_deref(),
-            Some("show.s01e01.1080p")
-        );
-        assert_eq!(
-            subtitle_key("Show.S01E01.1080p.en.srt").as_deref(),
-            Some("show.s01e01.1080p")
-        );
-        assert_eq!(
-            subtitle_key("Show.S01E01.1080p.eng.vtt").as_deref(),
-            Some("show.s01e01.1080p")
-        );
-        // a real extension is not a language tag
-        assert_eq!(
-            subtitle_key("Amelie.2001.FRENCH.srt").as_deref(),
-            Some("amelie.2001.french")
-        );
+        // plain, language-tagged and multi-tagged sidecars all attach
+        assert!(subtitle_matches("Show.S01E01.1080p.srt", video));
+        assert!(subtitle_matches("Show.S01E01.1080p.en.srt", video));
+        assert!(subtitle_matches("Show.S01E01.1080p.eng.vtt", video));
+        assert!(subtitle_matches("Show.S01E01.1080p.fr.sub", video));
+        assert!(subtitle_matches("Show.S01E01.1080p.en.forced.srt", video));
+        assert!(subtitle_matches("Show.S01E01.1080p.1080p.srt", video));
+        // a different episode or an unrelated file must not match
+        assert!(!subtitle_matches("Show.S01E02.srt", video));
+        assert!(!subtitle_matches("Other.Movie.srt", video));
+        // a video is not a subtitle
+        assert!(!subtitle_matches("Show.S01E01.1080p.mkv", video));
         assert_eq!(subtitle_mime("x.srt"), Some("text/srt"));
         assert_eq!(subtitle_mime("x.mkv"), None);
     }

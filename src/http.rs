@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT-0
 
+use std::collections::HashSet;
 use std::io::SeekFrom;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,8 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 use crate::didl::{
-    container_xml, didl_wrap, id_for_rel, item_xml, media_key, media_mime, media_url, rel_from_id,
-    subtitle_key, subtitle_mime, transfer_mode, Subtitle, CONTENT_FEATURES,
+    container_xml, didl_wrap, id_for_rel, item_xml, media_mime, media_url, rel_from_id,
+    subtitle_matches, subtitle_mime, transfer_mode, Subtitle, CONTENT_FEATURES,
 };
 use crate::util::{extract_tag_text, make_uuid, server_string, xml_escape};
 use crate::{Config, Shared};
@@ -427,7 +428,6 @@ async fn subs_for_file(state: &Shared, rel: &str, file_name: &str) -> Vec<Subtit
     let Ok(parent_abs) = resolve_path(&state.root, &parent_rel).await else {
         return Vec::new();
     };
-    let key = media_key(file_name);
     let mut out = Vec::new();
     let Ok(mut reader) = tokio::fs::read_dir(&parent_abs).await else {
         return out;
@@ -439,7 +439,7 @@ async fn subs_for_file(state: &Shared, rel: &str, file_name: &str) -> Vec<Subtit
         let Some(mime) = subtitle_mime(&name) else {
             continue;
         };
-        if subtitle_key(&name).as_deref() != Some(key.as_str()) {
+        if !subtitle_matches(&name, file_name) {
             continue;
         }
         let Ok(md) = tokio::fs::metadata(entry.path()).await else {
@@ -464,6 +464,17 @@ async fn subs_for_file(state: &Shared, rel: &str, file_name: &str) -> Vec<Subtit
             .then_with(|| a.url.cmp(&b.url))
     });
     out
+}
+
+/// Manifest title, with a "(+N subs)" hint when sidecar subtitles are attached
+/// and the feature is enabled.
+fn manifest_title(name: &str, subs: &[Subtitle], show_count: bool) -> String {
+    if subs.is_empty() || !show_count {
+        return name.to_string();
+    }
+    let n = subs.len();
+    let noun = if n == 1 { "sub" } else { "subs" };
+    format!("{name} (+{n} {noun})")
 }
 
 /// Preference order when several sidecar formats match one video.
@@ -509,10 +520,11 @@ async fn browse(
         } else {
             let url = media_url(&state.base_url(), &rel);
             let subs = subs_for_file(state, &rel, &title).await;
+            let display = manifest_title(&title, &subs, state.subs_count);
             item_xml(
                 &id,
                 &parent,
-                &title,
+                &display,
                 &url,
                 metadata.len(),
                 media_mime(Path::new(&rel)),
@@ -578,31 +590,51 @@ async fn browse(
             .then_with(|| a.0.cmp(&b.0))
     });
 
-    // Collect sidecar subtitles and hide them from the listing: they are
-    // attached to their video as extra resources/caption hints instead.
-    let mut sub_map: std::collections::HashMap<String, Vec<Subtitle>> =
-        std::collections::HashMap::new();
-    for (name, is_dir, size, child_rel) in &entries {
-        if *is_dir {
-            continue;
-        }
-        let (Some(mime), Some(key)) = (subtitle_mime(name), subtitle_key(name)) else {
-            continue;
-        };
-        sub_map.entry(key).or_default().push(Subtitle {
-            url: media_url(&state.base_url(), child_rel),
-            size: *size,
-            mime,
-        });
-    }
-    for subs in sub_map.values_mut() {
-        subs.sort_by(|a, b| {
+    // Sidecar subtitles are attached to their media item as extra resources and
+    // caption hints. Collect them up front, then hide only the ones that were
+    // actually attached, so a stray subtitle file never silently disappears.
+    let sub_entries: Vec<(String, Subtitle)> = entries
+        .iter()
+        .filter(|(name, is_dir, _, _)| !*is_dir && subtitle_mime(name).is_some())
+        .map(|(name, _, size, child_rel)| {
+            let mime = subtitle_mime(name).expect("filtered above");
+            (
+                name.clone(),
+                Subtitle {
+                    url: media_url(&state.base_url(), child_rel),
+                    size: *size,
+                    mime,
+                },
+            )
+        })
+        .collect();
+
+    let subs_for = |media_name: &str| -> Vec<Subtitle> {
+        let mut out: Vec<Subtitle> = sub_entries
+            .iter()
+            .filter(|(sub_name, _)| subtitle_matches(sub_name, media_name))
+            .map(|(_, sub)| sub.clone())
+            .collect();
+        out.sort_by(|a, b| {
             subtitle_rank(a.mime)
                 .cmp(&subtitle_rank(b.mime))
                 .then_with(|| a.url.cmp(&b.url))
         });
+        out
+    };
+
+    let mut attached_subs: HashSet<String> = HashSet::new();
+    for (name, is_dir, _, _) in &entries {
+        if *is_dir || subtitle_mime(name).is_some() {
+            continue;
+        }
+        for (sub_name, _) in &sub_entries {
+            if subtitle_matches(sub_name, name) {
+                attached_subs.insert(sub_name.clone());
+            }
+        }
     }
-    entries.retain(|(name, is_dir, _, _)| *is_dir || subtitle_mime(name).is_none());
+    entries.retain(|(name, is_dir, _, _)| *is_dir || !attached_subs.contains(name));
 
     let total = entries.len();
     let start = start.min(total);
@@ -620,18 +652,22 @@ async fn browse(
             items.push_str(&container_xml(&id, &parent, name));
         } else {
             let url = media_url(&state.base_url(), child_rel);
-            let subs = sub_map
-                .get(&media_key(name))
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            // A subtitle file that was not attached anywhere is listed as a
+            // plain item, without trying to attach subtitles to itself.
+            let subs = if subtitle_mime(name).is_some() {
+                Vec::new()
+            } else {
+                subs_for(name)
+            };
+            let display = manifest_title(name, &subs, state.subs_count);
             items.push_str(&item_xml(
                 &id,
                 &parent,
-                name,
+                &display,
                 &url,
                 *size,
                 media_mime(Path::new(child_rel)),
-                subs,
+                &subs,
             ));
         }
     }
@@ -905,5 +941,25 @@ mod tests {
             parent_id_for_rel("Movies/a.mp4"),
             id_for_rel("Movies", true)
         );
+    }
+
+    fn sub() -> Subtitle {
+        Subtitle {
+            url: "http://h/media/a.srt".to_string(),
+            size: 1,
+            mime: "text/srt",
+        }
+    }
+
+    #[test]
+    fn manifest_title_shows_sub_count() {
+        assert_eq!(manifest_title("a.mkv", &[sub()], true), "a.mkv (+1 sub)");
+        assert_eq!(
+            manifest_title("a.mkv", &[sub(), sub(), sub()], true),
+            "a.mkv (+3 subs)"
+        );
+        // disabled, or no subtitles: unchanged
+        assert_eq!(manifest_title("a.mkv", &[sub()], false), "a.mkv");
+        assert_eq!(manifest_title("a.mkv", &[], true), "a.mkv");
     }
 }
